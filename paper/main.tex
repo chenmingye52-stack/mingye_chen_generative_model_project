@@ -1,0 +1,811 @@
+% Project report. Compile with: pdfLaTeX + biber (latexmk -pdf main.tex)
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{placeins}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{microtype}
+\usepackage[backend=biber,style=numeric-comp,sorting=none,maxbibnames=4,minbibnames=3,giveninits=true]{biblatex}
+\addbibresource{references.bib}
+\usepackage[colorlinks=true,linkcolor=DeepBlue,citecolor=DeepBlue,urlcolor=DeepBlue]{hyperref}
+
+\definecolor{DeepBlue}{HTML}{1F4E79}
+\definecolor{MidBlue}{HTML}{2E75B6}
+\definecolor{LightBlue}{HTML}{DCE9F5}
+
+\graphicspath{{figures/}}
+\captionsetup{font=small,labelfont=bf,skip=6pt}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.08}\renewcommand{\floatpagefraction}{0.8}
+\setcounter{topnumber}{3}\setcounter{totalnumber}{4}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\emergencystretch}{1.5em}
+
+% All numbers of my own experiments are produced by the code (code/export_numbers*.py)
+\input{numbers}
+
+\newcommand{\Mc}{\mathcal{M}}
+\newcommand{\Mct}{\tilde{\mathcal{M}}}
+\newcommand{\Msun}{M_\odot}
+\newcommand{\dL}{d_\mathrm{L}}
+\newcommand{\cosi}{\cos\iota}
+\newcommand{\neff}{n_\mathrm{eff}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\E}{\mathbb{E}}
+
+\title{\textbf{An Application of Simulation-Based Inference:\\
+Real-Time Inference for Binary Neutron Star Mergers\\ with DINGO-BNS}}
+\author{Mingye Chen\\ University of Connecticut}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+%======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+\paragraph{Why speed matters.}
+On 17 August 2017 the LIGO and Virgo detectors recorded GW170817, the first
+gravitational-wave (GW) signal from a binary neutron star (BNS) merger
+\parencite{Abbott2017GW170817}. A gamma-ray burst followed 1.7\,s later and an optical
+counterpart was found about eleven hours later, which made the event the first
+multi-messenger observation of its kind \parencite{Abbott2017MMA}. The eleven hours were
+mostly spent searching: the sky region given by the GW analysis has to be tiled by
+telescopes, and the earliest and most informative light is lost while they search. A
+faster and more precise GW analysis directly shortens that delay. If the analysis can
+even run on the part of the signal that arrives \emph{before} the merger, telescopes can in
+principle be pointed in advance.
+
+\paragraph{The inference problem.}
+The scientific content of a GW signal is extracted with Bayesian inference. Given data
+$d$ and source parameters $\theta$ (masses, spins, distance, sky position, \dots), the
+posterior is
+\begin{equation}
+  p(\theta\,|\,d) \;=\; \frac{p(d\,|\,\theta)\,p(\theta)}{p(d)} .
+  \label{eq:bayes}
+\end{equation}
+The standard tools are stochastic samplers such as Markov chain Monte Carlo and nested
+sampling \parencite{Veitch2015,Speagle2020}. They evaluate the likelihood millions of
+times, and each evaluation needs a waveform model. For a BNS the signal stays in the
+detector band for minutes, so a full analysis takes hours to days. Low-latency tools such
+as BAYESTAR \parencite{Singer2016} are fast because they make approximations and return
+only the sky position and distance.
+
+\paragraph{Simulation-based inference.}
+Simulation-based inference (SBI) replaces repeated likelihood evaluations with a neural
+network that is trained once on simulated data \parencite{Cranmer2020}. In neural
+posterior estimation (NPE) the network represents a conditional density
+$q(\theta\,|\,d)$ and is trained to approximate the posterior for \emph{any} data set the
+simulator can produce. All the expensive work is moved to training; analysing a new event
+is a forward pass. DINGO applied this idea to binary black holes
+\parencite{Dax2021} and added importance sampling to verify and correct the network output
+\parencite{Dax2023}.
+
+\paragraph{Why neutron stars are harder.}
+The binary black hole signals analysed by DINGO last a few seconds. A BNS signal lasts
+minutes in current detectors and hours in next-generation ones. In the frequency domain
+this means a far higher resolution and hence a much larger network input.
+\textcite{Dax2025} quote data of tens of millions of dimensions for future detectors, a
+thousand-fold increase over black holes. In addition the chirp mass of a BNS is measured
+so precisely that its posterior occupies a tiny fraction of the prior, which is hard for a
+density estimator. DINGO-BNS solves both problems with physical knowledge of the signal
+and reports full posteriors in about one second, sky areas about 30\% smaller than
+BAYESTAR, and reliable analyses up to a minute before the merger.
+
+\paragraph{Scope and contributions of this project.}
+Training the published model takes days on a modern GPU with $3\times10^{7}$ simulations.
+This project therefore does not reproduce the paper's numbers. Instead it asks whether
+the \emph{ideas} can be demonstrated, and checked against an independent sampler, on a
+problem small enough for a CPU. The contributions are:
+\begin{enumerate}
+  \item an explanation of the DINGO-BNS pipeline in six steps
+        (Section~\ref{sec:methods});
+  \item a self-contained implementation of all six steps, about 700 lines of Python,
+        including an ablation without heterodyning (Sections~\ref{sec:problem}
+        and~\ref{sec:experiments});
+  \item validation against nested sampling on one event and a calibration test on
+        \NPop{} simulated events;
+  \item an extension that swaps the normalizing flow for a diffusion model and for flow
+        matching, with a like-for-like comparison (Section~\ref{sec:exp-diff}).
+\end{enumerate}
+Throughout, statements about the original work are cited, and all other results come
+from my own experiments on the problem defined in Section~\ref{sec:problem}.
+
+%======================================================================
+\section{Methods}
+\label{sec:methods}
+
+\subsection{The signal: a chirp}
+\label{sec:signal}
+
+Two compact objects in orbit lose energy to gravitational radiation. The orbit shrinks,
+the orbital frequency grows, and the emitted wave sweeps upward in frequency and
+amplitude until the objects merge. To leading (Newtonian) order the GW frequency $f$
+evolves as
+\begin{equation}
+  \frac{\dd f}{\dd t} \;=\; \frac{96}{5}\,\pi^{8/3}
+  \left(\frac{G\Mc}{c^{3}}\right)^{5/3} f^{11/3},
+  \qquad
+  \Mc \;=\; \frac{(m_1 m_2)^{3/5}}{(m_1+m_2)^{1/5}},
+  \label{eq:chirp}
+\end{equation}
+so the whole frequency evolution is governed by one combination of the two masses, the
+\emph{chirp mass} $\Mc$. Integrating Eq.~\eqref{eq:chirp} gives the time left until the
+merger, $\tau(f)\propto \Mc^{-5/3} f^{-8/3}$. For $\Mc=1.2\,\Msun$ this is \StepTtwenty\,s
+at 20\,Hz, \StepTforty\,s at 40\,Hz and \StepTtop\,s at 128\,Hz
+(Figure~\ref{fig:chirp-time}). Two consequences shape everything that follows: the signal
+is long, and it spends almost all of its time at low frequencies.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.62\textwidth]{chirp_time.pdf}
+  \caption{What a gravitational wave from a binary neutron star looks like. Top: the GW
+  frequency against time before the merger for $\Mc=1.2\,\Msun$ (leading order); the
+  shaded band is the 40 to 128\,Hz range used in the experiments of this work. Bottom: the strain
+  over the last 50\,ms of that sweep, in arbitrary units.}
+  \label{fig:chirp-time}
+\end{figure}
+
+\subsection{Frequency domain and likelihood}
+\label{sec:likelihood}
+
+Detector noise is usually modelled as \emph{stationary} and Gaussian: its statistical
+properties do not change with time, which makes different frequencies statistically
+independent. The noise is then fully described by its power spectral density (PSD)
+$S_n(f)$, and the analysis is done on the Fourier transform $\tilde d(f)$ of the data. For
+data $d = h(\theta) + n$ the likelihood is
+\begin{equation}
+  \ln p(d\,|\,\theta) \;=\; -\frac{1}{2}\,\big\langle d-h(\theta)\,\big|\,d-h(\theta)\big\rangle
+  + \text{const},
+  \qquad
+  \langle a\,|\,b\rangle \;=\; 4\,\mathrm{Re}\!\int \frac{\tilde a^{*}(f)\,\tilde b(f)}{S_n(f)}\,\dd f .
+  \label{eq:likelihood}
+\end{equation}
+The signal-to-noise ratio (SNR) of a signal is $\sqrt{\langle h|h\rangle}$.
+
+In the stationary-phase approximation the Fourier transform of the inspiral is
+\begin{equation}
+  \tilde h(f) \;\propto\; f^{-7/6}\,e^{-i\Psi(f)},
+  \qquad
+  \Psi(f) \;=\; 2\pi f t_c - \phi_c - \frac{\pi}{4}
+  + \frac{3}{128}\left(\frac{\pi G\Mc f}{c^{3}}\right)^{-5/3}\!\big[1+\dots\big],
+  \label{eq:spa}
+\end{equation}
+where the dots stand for post-Newtonian corrections that depend on the mass ratio and
+other parameters. The amplitude is smooth, but the phase runs through thousands of
+cycles, and it does so fastest at low frequencies. Each frequency corresponds to a
+definite emission time, so the low-frequency part of $\tilde h(f)$ is the early part of
+the signal (Figure~\ref{fig:chirp-fd}, panels 1 to 3). Resolving these oscillations
+requires a frequency resolution of $1/T$ for a signal of duration $T$, which is why long
+signals mean large inputs.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{chirp_fd.pdf}
+  \caption{From the time axis to the frequency axis, drawn for an idealised chirp that is
+  scaled to last 8\,s from 5\,Hz so that individual cycles are visible. (1) The recorded
+  strain. (2) The frequency at each moment; the green and orange bands mark two 1\,Hz
+  intervals, which take 3.1\,s and 0.02\,s to cross. (3) The real part of the Fourier
+  transform: it oscillates quickly at low frequency, where the signal lingers. (4) After
+  heterodyning with a reference chirp mass (Section~\ref{sec:steps}) the oscillation is
+  gone and only a slowly varying remainder is left.}
+  \label{fig:chirp-fd}
+\end{figure}
+
+\subsection{Neural posterior estimation and importance sampling}
+\label{sec:npe}
+
+\paragraph{Training.}
+NPE trains a conditional density estimator $q_\phi(\theta\,|\,d)$ with network weights
+$\phi$ by minimising
+\begin{equation}
+  L(\phi) \;=\; \E_{\theta\sim p(\theta)}\;\E_{d\sim p(d|\theta)}
+  \big[-\ln q_\phi(\theta\,|\,d)\big].
+  \label{eq:npe-loss}
+\end{equation}
+In practice one draws parameters from the prior, simulates a signal, adds a noise
+realisation, and takes a gradient step on $-\ln q_\phi(\theta\,|\,d)$ for that pair.
+Equation~\eqref{eq:npe-loss} equals the Kullback--Leibler divergence from the true
+posterior to $q_\phi$, averaged over data, up to a constant. Its minimum is therefore
+$q_\phi(\theta\,|\,d)=p(\theta\,|\,d)$, even though the posterior is never evaluated during
+training and no pair $(\theta,d)$ is ever seen twice. The network learns the posterior
+because it must assign high density to the true parameters across many similar data sets.
+
+\paragraph{Normalizing flows.}
+DINGO represents $q_\phi$ with a conditional normalizing flow \parencite{Papamakarios2021}.
+A flow is an invertible map $\theta = f_\phi(u; d)$ applied to a simple base variable
+$u\sim\mathcal{N}(0,I)$. Sampling is one pass through $f_\phi$, and the density follows
+exactly from the change-of-variables formula,
+\begin{equation}
+  q_\phi(\theta\,|\,d) \;=\; \mathcal{N}\!\big(f_\phi^{-1}(\theta;d)\big)\;
+  \left|\det\frac{\partial f_\phi^{-1}}{\partial\theta}\right| .
+  \label{eq:flow}
+\end{equation}
+The data enter through an \emph{embedding network} that compresses $d$ into a feature
+vector on which every layer of the flow is conditioned. Embedding network and flow are
+trained jointly with Eq.~\eqref{eq:npe-loss}.
+
+\paragraph{Importance sampling.}
+A network can be wrong without warning. DINGO-IS \parencite{Dax2023} therefore treats the
+network output as a proposal and reweights $n$ samples $\theta_i\sim q_\phi(\theta\,|\,d)$
+with the true likelihood and prior:
+\begin{equation}
+  w_i \;=\; \frac{p(d\,|\,\theta_i)\,p(\theta_i)}{q_\phi(\theta_i\,|\,d)},
+  \qquad
+  \neff \;=\; \frac{\big(\sum_i w_i\big)^{2}}{\sum_i w_i^{2}},
+  \qquad
+  \epsilon \;=\; \frac{\neff}{n},
+  \qquad
+  p(d) \;\approx\; \frac{1}{n}\sum_i w_i .
+  \label{eq:is}
+\end{equation}
+The weighted samples follow the exact posterior. The effective sample size $\neff$ says
+how many independent posterior samples they are worth, and the \emph{sample efficiency}
+$\epsilon$ is a built-in quality measure: a perfect network gives equal weights and
+$\epsilon=1$, while a poor one gives a few dominant weights and $\epsilon\to 1/n$. The mean
+weight estimates the evidence $p(d)$ with no extra computation. This step needs the
+density $q_\phi(\theta_i|d)$ of every sample, which a normalizing flow provides exactly.
+
+\subsection{The six steps of DINGO-BNS}
+\label{sec:steps}
+
+Figure~\ref{fig:pipeline} shows the pipeline of \textcite{Dax2025}. The guiding principle
+is that the full problem is too hard for one network, so it is cut into manageable pieces
+using known physics, and the network is told which piece it is looking at.
+
+\begin{figure}[tbp]
+  \centering
+  \begin{tikzpicture}[font=\footnotesize, node distance=0.34cm,
+      box/.style={draw=MidBlue,fill=LightBlue,rounded corners=3pt,align=center,minimum height=1.15cm,text width=1.72cm,inner sep=2pt},
+      key/.style={box,fill=MidBlue,text=white},
+      arr/.style={-{Stealth},thick,DeepBlue},
+      num/.style={circle,fill=DeepBlue,text=white,inner sep=1.2pt,font=\scriptsize\bfseries}]
+    \node[box,fill=white] (d) {data $d$\\+ noise PSD};
+    \node[key,right=of d] (het) {heterodyne\\with $\Mct$};
+    \node[box,right=of het] (mb) {multiband};
+    \node[key,right=of mb] (mask) {frequency\\masking};
+    \node[box,right=of mask] (emb) {embedding\\network};
+    \node[box,right=of emb] (flow) {normalizing\\flow};
+    \node[box,fill=white,right=of flow] (is) {importance\\sampling};
+    \foreach \a/\b in {d/het,het/mb,mb/mask,mask/emb,emb/flow,flow/is} \draw[arr] (\a) -- (\b);
+    \foreach \n/\l in {het/1,mb/2,mask/4,emb/5,flow/5,is/6} \node[num] at (\n.north west) {\l};
+    \node[key,below=0.55cm of mb,text width=6.6cm,minimum height=0.65cm] (pc) {prior conditioning: a rough chirp mass $\Mct$};
+    \node[num] at (pc.north west) {3};
+    \draw[arr] (pc.north -| het.south) -- (het.south);
+    \draw[arr] (pc.north -| mask.south) -- (mask.south);
+    \draw[arr] (pc.east) -| (emb.south);
+  \end{tikzpicture}
+  \caption{The DINGO-BNS pipeline, redrawn after Fig.~3d of \textcite{Dax2025}. Dark boxes
+  are the ingredients that are new for neutron stars. The numbers refer to the steps in
+  the text.}
+  \label{fig:pipeline}
+\end{figure}
+
+\paragraph{Step 1: heterodyning.}
+The dominant phase in Eq.~\eqref{eq:spa} depends only on the chirp mass. If an
+approximate chirp mass $\Mct$ is known, that phase can be divided out of the data
+\parencite{Cornish2010}:
+\begin{equation}
+  \tilde d_\mathrm{het}(f) \;=\; \tilde d(f)\;e^{\,i\varphi(f;\Mct)},
+  \qquad
+  \varphi(f;\Mct) \;=\; \frac{3}{128}\left(\frac{\pi G\Mct f}{c^{3}}\right)^{-5/3}.
+  \label{eq:het}
+\end{equation}
+This is multiplication by a known unit-modulus factor, so no information is lost and the
+noise statistics are unchanged. What remains of the signal varies slowly with frequency
+(Figure~\ref{fig:chirp-fd}, panel 4).
+
+\paragraph{Step 2: multibanding.}
+A slowly varying signal does not need the full resolution $1/T$. The frequency axis is
+split into bands, and band $i$ uses the resolution $\Delta f_i = 2^{i}\Delta f_0$, so the
+bins become coarser towards high frequencies where the heterodyned signal is smoothest.
+The band edges are chosen empirically. \textcite{Dax2025} simulate $10^{3}$ heterodyned
+signals and require every oscillation to stay resolved by at least 32 bins. They report
+compression factors from about 60 for current detectors to about 650 for Cosmic
+Explorer, against 14 to 56 without heterodyning.
+
+\paragraph{Step 3: prior conditioning.}
+Heterodyning needs $\Mct$, and the posterior of the chirp mass is extremely narrow
+compared with the range of possible neutron-star masses. DINGO-BNS trains one network on
+many narrow priors at once: for each training sample a centre $\Mct$ is drawn from a
+broad \emph{hyperprior}, the chirp mass is drawn from the narrow window
+$\Mct\pm\Delta\Mc$ with $\Delta\Mc=0.005\,\Msun$, and $\Mct$ is given to the network as an
+additional input. The network thus learns a family of posteriors $q(\theta\,|\,d,\Mct)$.
+At inference time $\Mct$ can come from the search pipeline that found the event, or from a
+sweep: the network is evaluated with a few samples for every window in the hyperprior,
+and the window that contains the highest-likelihood sample is selected. The paper reports
+that this sweep takes less than a second.
+
+\paragraph{Step 4: frequency masking.}
+Because each frequency is emitted at a known time (Section~\ref{sec:likelihood}), an
+analysis $\tau$ seconds before the merger simply has no data above the frequency
+$f_{\max}(\tau,\Mct)$ that the signal has reached. During training the upper cut-off is
+drawn at random and everything above it is set to zero, and the cut-off is passed to the
+network. One network then covers every pre-merger time. A lower cut-off is handled in the
+same way.
+
+\paragraph{Step 5: network, training and conditioning.}
+The compressed and masked data from all detectors, together with the PSDs, go through an
+embedding network (in the paper a residual network of 34 blocks) into a normalizing flow.
+The published models are trained on $3\times10^{7}$ simulations with stationary Gaussian
+noise for 200 epochs, which takes five to seven days on one GPU. Because the PSD is an
+input, the same network works for different noise levels. The paper also trains flows
+that are conditioned on a known sky position, so that the remaining parameters can be
+inferred once a counterpart has been located.
+
+\paragraph{Step 6: importance sampling.}
+Finally the samples are reweighted with Eq.~\eqref{eq:is}. The likelihood uses the same
+heterodyned and multibanded representation, which is what makes it fast enough: the paper
+reports about $10^{5}$ weighted samples per second and average sample efficiencies
+between 31\% and 63\% across its injection studies.
+
+\subsection{The problem implementation}
+\label{sec:problem}
+
+The problem keeps the structure of the real one and shrinks every dimension
+(Table~\ref{tab:problem}).
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \caption{The setting of \textcite{Dax2025} and the problem studied in this project.}
+  \label{tab:problem}
+  \begin{tabular}{@{}p{3.3cm}p{5.6cm}p{5.6cm}@{}}
+    \toprule
+    & DINGO-BNS (paper) & This project \\
+    \midrule
+    Detectors & LIGO Hanford, Livingston, Virgo & one detector, fixed antenna response \\
+    Noise & stationary Gaussian, PSD as input & white Gaussian, unit variance \\
+    Signal & from 20\,Hz or lower, minutes long & 40 to 128\,Hz, $T=32$\,s, \StepCycles{} cycles \\
+    Waveform & full BNS model with tides and spins & 1PN stationary-phase inspiral \\
+    Parameters & 17 & 6: $\Mc$, $q$, $\dL$, $\cosi$, $\phi_c$, $t_c$ \\
+    Input size & up to $10^{7}$ bins before compression & \NFbins{} bins, \NBbins{} after compression \\
+    Network & 34-block embedding + flow & 3-block embedding + spline flow, 3.2M weights \\
+    Training & $3\times10^{7}$ simulations, days on a GPU & $7.7\times10^{6}$ simulations, 74 min on 2 CPU threads \\
+    Hyperprior & $\Mct\in[1.0,2.2]\,\Msun$ & $\Mct\in[1.0,1.6]\,\Msun$ (\StepNwin{} windows) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Signal and noise.}
+The waveform is the stationary-phase inspiral of Eq.~\eqref{eq:spa} with the first
+post-Newtonian correction,
+\begin{equation}
+  \Psi(f) = 2\pi f t_c - \phi_c - \frac{\pi}{4}
+  + \frac{3}{128\,\eta\,v^{5}}\left[1 + \frac{20}{9}\left(\frac{743}{336}
+  + \frac{11}{4}\eta\right)v^{2}\right],
+  \qquad v = \left(\frac{\pi G M f}{c^{3}}\right)^{1/3},
+  \label{eq:phase}
+\end{equation}
+where $M$ is the total mass and $\eta=q/(1+q)^{2}$ the symmetric mass ratio. The amplitude
+scales as $\Mc^{5/6}\dL^{-1}f^{-7/6}$ and is multiplied by the inclination-dependent
+factor $F_+(1+\cos^{2}\iota)/2 - i\,F_\times\cosi$ with fixed $F_+=0.7$ and
+$F_\times=0.5$. The data are whitened, so the noise in each frequency bin is complex
+Gaussian with unit variance in the real and imaginary parts, and
+Eq.~\eqref{eq:likelihood} reduces to $\ln p(d|\theta) = -\tfrac12\sum_k|d_k-h_k(\theta)|^{2}$.
+The amplitude is normalised so that a face-on source with $\Mc=1.2\,\Msun$ and $q=1$ at
+40\,Mpc has SNR 40. Distances are therefore in arbitrary units that I label Mpc.
+
+\paragraph{Priors.}
+The chirp mass is uniform in $\Mct\pm0.005\,\Msun$, the mass ratio uniform in $[0.5,1]$,
+the distance in $[20,100]$\,Mpc with density $\propto\dL^{2}$, $\cosi$ uniform in
+$[-1,1]$, $\phi_c$ uniform in $[0,2\pi)$ and $t_c$ uniform within $\pm0.05$\,s.
+
+\paragraph{Compression.}
+Heterodyning follows Eq.~\eqref{eq:het}. For multibanding I use three bands with bin
+widths of 2, 4 and 8 original bins (1/16, 1/8 and 1/4\,Hz), with edges at 55.25 and
+85.4\,Hz. The edges come from the same kind of empirical rule as in the paper: over 4{,}000
+simulated heterodyned signals, the phase change across a coarse bin must stay below
+0.6\,rad at the 99.9th percentile. Bins are averaged with a $1/\sqrt{w}$ normalisation so
+that the noise keeps unit variance. This reduces \NFbins{} bins to \NBbins{}
+(Figure~\ref{fig:multiband-mask}, left).
+
+\begin{figure}[tbp]
+  \centering
+  \begin{subfigure}[t]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{multiband.pdf}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{masking.pdf}
+  \end{subfigure}
+  \caption{Steps 2 and 4 in this implementation. Left: averaging neighbouring bins of the
+  heterodyned signal keeps its shape (top), and the bin width grows with frequency
+  (bottom), which reduces \NFbins{} bins to \NBbins{}. Right: the time at which each
+  frequency is emitted (top) fixes the highest frequency observed 10\,s before the merger,
+  \StepFmaxTen\,Hz; the network input above it is set to zero (bottom).}
+  \label{fig:multiband-mask}
+\end{figure}
+
+\paragraph{Prior conditioning and masking.}
+The hyperprior $\Mct\in[1.0,1.6]\,\Msun$ contains \StepNwin{} windows
+(Figure~\ref{fig:prior-cond}). In half of the training samples the data are masked above a
+cut-off drawn uniformly from $[45,128]$\,Hz (Figure~\ref{fig:multiband-mask}, right). Both
+$\Mct$ and $f_{\max}$ are appended to the embedding.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.6\textwidth]{prior_cond.pdf}
+  \caption{Step 3, prior conditioning, in this implementation. Top: one event-specific prior
+  window of width $\pm0.005\,\Msun$ inside the broad hyperprior. Bottom: the chirp-mass
+  posterior of the demonstration event (standard deviation
+  $\StepPostSd\times10^{-4}\,\Msun$) fits comfortably inside the window.}
+  \label{fig:prior-cond}
+\end{figure}
+
+\paragraph{Network and training.}
+The embedding network maps the 1{,}314 real inputs (real and imaginary parts of \NBbins{}
+bins) through a linear layer of width 512 and three residual blocks to 128 features. The
+density estimator is a neural spline flow \parencite{Durkan2019} with six autoregressive
+transforms, each parametrised by a masked network with two hidden layers of 256 units.
+The model has 3.2 million weights and is trained with AdamW and a one-cycle learning-rate
+schedule for 15{,}000 steps at batch size 512. Every batch is simulated on the fly, so the
+network never sees the same data twice. Algorithm~1 lists one training step.
+
+\begin{center}
+\fbox{\begin{minipage}{0.9\textwidth}
+\small
+\textbf{Algorithm 1.} One training step of the DINGO-BNS model in this work.
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt,topsep=3pt]
+  \item Draw a window centre $\Mct$ from the hyperprior.
+  \item Draw $\theta$ from the local prior $p_{\Mct}(\theta)$; simulate $h(\theta)$ and add
+        noise: $d = h(\theta)+n$.
+  \item Heterodyne $d$ with $\Mct$ (Eq.~\ref{eq:het}) and average into the \NBbins{}
+        multiband bins.
+  \item With probability 1/2 draw $f_{\max}$ and set all bins above it to zero.
+  \item Take a gradient step on $-\ln q_\phi(\theta\,|\,d_\mathrm{het},\Mct,f_{\max})$.
+\end{enumerate}
+\end{minipage}}
+\end{center}
+
+\paragraph{Ablation.}
+To isolate the effect of step 1, a second network (``raw'') is trained with the same
+recipe on the full-resolution data without heterodyning and without multibanding
+(5{,}634 real inputs).
+
+\subsection{Extension: diffusion and flow matching}
+\label{sec:diffusion}
+
+The normalizing flow can be replaced by any conditional density estimator. Diffusion-type
+models are the natural candidates, and flow matching has already been used for GW
+inference \parencite{Wildberger2023}. I implement two variants that share the simulator,
+the preprocessing, the embedding network and the number of training simulations with the
+flow, so that only the density estimator differs.
+
+\paragraph{Flow matching.}
+A network $v_\phi(x,t;d)$ defines an ordinary differential equation (ODE)
+$\dd x/\dd t = v_\phi$ that transports Gaussian noise at $t=0$ to posterior samples at
+$t=1$ \parencite{Lipman2023}. Training regresses the velocity along straight lines between
+a noise draw $n$ and the true parameters $\theta$:
+\begin{equation}
+  L_\mathrm{FM} = \E\,\big\|v_\phi(x_t,t;d) - (\theta-n)\big\|^{2},
+  \qquad x_t = (1-t)\,n + t\,\theta .
+  \label{eq:fm}
+\end{equation}
+
+\paragraph{Diffusion.}
+The second variant follows the EDM formulation of \textcite{Karras2022}, a score-based
+diffusion model \parencite{Song2021}. A denoiser $D_\phi(x,\sigma;d)$ is trained to recover
+$\theta$ from $\theta+\sigma n$ over a wide range of noise levels $\sigma$, and samples are
+drawn by integrating the corresponding probability-flow ODE from large to small $\sigma$.
+
+\paragraph{Sampling and density.}
+Both variants use the same residual network of width 256 and are sampled with 32 steps of
+Heun's second-order method. Importance sampling needs the density of each sample. For
+an ODE model it follows from the instantaneous change of variables,
+\begin{equation}
+  \frac{\dd}{\dd t}\ln q(x_t) \;=\; -\,\nabla\!\cdot v_\phi(x_t,t;d),
+  \label{eq:div}
+\end{equation}
+which is integrated along the trajectory. With six parameters the divergence can be
+computed exactly with six derivative evaluations per network call, so no stochastic estimator is
+needed, but the density is still far more expensive than for the flow.
+
+%======================================================================
+\FloatBarrier
+\section{Experiments and outcomes}
+\label{sec:experiments}
+
+All experiments run on CPU. Every number in this section is my own result, produced by the
+accompanying code, and the random seeds are fixed so that the results can be regenerated.
+
+\subsection{Heterodyning decides whether the network learns}
+\label{sec:exp-train}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{compression.pdf}
+  \caption{Steps 1 and 2 on the demonstration signal. Left: a 4\,Hz zoom before and after
+  heterodyning with a reference chirp mass of $1.1990\,\Msun$. Right: the full band at the original resolution and at the multiband
+  resolution.}
+  \label{fig:compression}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.56\textwidth]{training.pdf}
+  \caption{Validation loss $-\ln q(\theta_\mathrm{true}\,|\,d)$ during training for the
+  network with heterodyning and multibanding and for the ``raw'' ablation. Lower is
+  better.}
+  \label{fig:train}
+\end{figure}
+
+Figure~\ref{fig:compression} shows the effect of the compression on the demonstration
+signal. Without heterodyning the signal changes by up to \StepRawTurn{} phase cycles per hertz at
+the low end of the band; afterwards the largest rate is \StepHetTurn{}, a factor of
+\StepTurnRatio{} lower. Multibanding then compresses the data by a factor of
+\Compression{} and keeps \SNRkept\% of the signal power. Applying the same multibanding
+without heterodyning would keep only 23\%, which confirms that the two steps only work
+together.
+
+The effect on learning is drastic (Figure~\ref{fig:train}). With the same training
+budget the network with compression reaches a validation loss of $-0.52$, while the raw
+network stays at $5.55$. For reference, a network that ignored the data and returned the
+prior would score about $6.5$ in the same units. The raw network has therefore gained
+less than one unit of log density over the prior, against seven units for the network
+with compression: the rapidly oscillating input gives a small network almost nothing it
+can use.
+
+\subsection{One event in detail: comparison with nested sampling}
+\label{sec:exp-demo}
+
+The demonstration event has $\Mc=1.1975\,\Msun$, $q=0.8$, $\dL=40$\,Mpc and
+$\cosi=-0.87$, giving SNR \DemoSNR. The analysis follows the complete pipeline. The sweep
+over the \StepNwin{} prior windows takes 0.6\,s and selects $\Mct=\DemoMct\,\Msun$. The
+network then draws 10{,}000 samples in \DemoNett\,s, and importance sampling of
+\DemoISn{} samples takes \DemoISt\,s in total.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.56\textwidth]{demo_corner.pdf}
+  \caption{Posterior of the demonstration event for four of the six parameters. Blue:
+  samples from the network alone. Orange: after importance sampling. Black: nested
+  sampling with \texttt{dynesty} (two runs combined). Grey lines mark the true values.
+  The banana shape in $\Mc$ and $q$ and the two branches in $\dL$ and $\cosi$ are real
+  degeneracies of the signal model, and all three methods recover them.}
+  \label{fig:corner}
+\end{figure}
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \caption{The demonstration event analysed with different methods (this work).
+  $\ln B$ is the log Bayes factor of signal against noise, and $P(\cosi>0)$ is the
+  posterior weight of one of the two inclination branches.}
+  \label{tab:demo}
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    Method & Samples / calls & $\neff$ & $\ln B$ & $P(\cosi>0)$ & Time (s) \\
+    \midrule
+    NPE + IS & 50{,}000 & 482 & $562.08\pm0.05$ & -- & 12.4 \\
+    NPE + IS & 400{,}000 & 3{,}698 & $562.06\pm0.02$ & 0.49 & 92 \\
+    NPE + IS, raw ablation & 50{,}000 & 1 & $552.6\pm1.0$ & -- & 13.2 \\
+    Nested sampling (random walk) & $3.7\times10^{6}$ & -- & $562.01\pm0.09$ & 0.37 & 441 \\
+    Nested sampling (slice) & $4.3\times10^{6}$ & -- & $561.81\pm0.09$ & 0.52 & 501 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:corner} and Table~\ref{tab:demo} compare the result with nested sampling
+\parencite{Speagle2020}. The evidence from importance sampling agrees with the
+random-walk nested-sampling run within the quoted errors and is more precise, at a
+fraction of the cost: 12\,s against more than 400\,s, both on the same CPU and with the
+same likelihood. The raw ablation fails visibly. Its effective sample size is 1 out of
+50{,}000, and its evidence is wrong by nine units in the logarithm. This is the practical
+value of the efficiency: a failing network announces itself.
+
+Two caveats belong here. First, the sample efficiency on this event is \DemoEff\%, far
+below the tens of per cent that \textcite{Dax2025} report for their models. The posterior
+has two inclination branches and a curved mass degeneracy, and the small network does not
+resolve them sharply. Importance sampling still gives correct results, but it needs many
+samples. Second, the two branches are hard for nested sampling as well. Two sampler
+settings give branch weights of 0.37 and 0.52, and a quick run with default settings
+returned an evidence that was too low by half a unit. Importance sampling with 400{,}000
+samples gives 0.49. The reference itself therefore carries an uncertainty that is larger
+than its error bar suggests.
+
+\subsection{Many events: calibration and efficiency}
+\label{sec:exp-pop}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{population.pdf}
+  \caption{Population test on \NPop{} simulated events. Left: probability--probability
+  plot of the network posteriors, before importance sampling; a calibrated method follows
+  the diagonal.
+  Right: distribution of the sample efficiency with and without heterodyning and
+  multibanding.}
+  \label{fig:population}
+\end{figure}
+
+One event cannot show that the posteriors are statistically correct. I therefore simulate
+\NPop{} events with parameters from the prior and window centres from the hyperprior, and
+analyse each with 5{,}000 samples. The SNRs range from 6 to 51 with a median of \SNRmed.
+If the posteriors are calibrated, the percentile of the true value within the posterior
+samples is uniformly distributed over many events. I apply this test to the samples of
+the network alone, before importance sampling, which is the stricter check of the
+network. Figure~\ref{fig:population} (left) shows that the percentiles are uniform. The
+Kolmogorov--Smirnov $p$-values of the six parameters lie between 0.20 and 0.89, and the
+combined $p$-value is \KSp, so there is no sign of miscalibration.
+
+The median sample efficiency is \EffHetMedOne\% (10th to 90th percentile: 0.7\% to 4.3\%).
+For the raw ablation the median is \EffRawMed\%, which is essentially one effective sample
+out of 5{,}000 (Figure~\ref{fig:population}, right). Compression improves the efficiency
+by two orders of magnitude.
+
+The chirp-mass sweep of step 3 was tested on the first 60 of these events. The selected
+centre was within $\ScanErr\times10^{-3}\,\Msun$ of the true chirp mass in every case,
+well inside the window half-width of $5\times10^{-3}\,\Msun$.
+
+\subsection{Before the merger}
+\label{sec:exp-pm}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{premerger.pdf}
+  \caption{The demonstration event analysed at different times before the merger with one
+  and the same network. As more of the signal arrives, the accumulated SNR and the log
+  Bayes factor grow and the chirp-mass uncertainty shrinks.}
+  \label{fig:premerger}
+\end{figure}
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \caption{Pre-merger analyses of the demonstration event (this work, 60{,}000 samples
+  each). $\tau$ is the time before the merger at which the data stop.}
+  \label{tab:premerger}
+  \begin{tabular}{@{}rrrrrr@{}}
+    \toprule
+    $\tau$ (s) & $f_{\max}$ (Hz) & SNR & $\ln B$ & $\sigma(\Mc)$ ($10^{-4}\,\Msun$) & Efficiency (\%) \\
+    \midrule
+    20 & 43.8 & 13.4 & 66.5 & 9.7 & 0.9 \\
+    15 & 48.8 & 19.1 & 141.7 & 8.1 & 2.0 \\
+    10 & 56.8 & 24.1 & 259.8 & 5.6 & 1.3 \\
+    7 & 65.0 & 27.2 & 351.5 & 3.2 & 1.5 \\
+    5 & 73.7 & 29.4 & 384.3 & 2.7 & 1.0 \\
+    3 & 89.3 & 31.9 & 454.3 & 2.4 & 1.2 \\
+    2 & 103.8 & 33.4 & 505.8 & 2.3 & 0.9 \\
+    0 & 128.0 & 35.0 & 562.1 & 2.5 & 1.0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Frequency masking lets the same network analyse incomplete signals. Table~\ref{tab:premerger}
+and Figure~\ref{fig:premerger} show the demonstration event cut off between 20\,s and 0\,s
+before the merger. Each analysis takes about \PMtime\,s. Twenty seconds before the merger
+the signal has only reached 44\,Hz, and the accumulated SNR is 13. The chirp mass is
+already measured to $10^{-3}\,\Msun$, and the uncertainty shrinks by a factor of
+\PMshrink{} as the rest of the signal arrives. The sample efficiency stays between
+\PMeffmin\% and \PMeffmax\% for all cut-offs, so the network handles partial data as well
+as complete data. The mass ratio and the distance barely improve
+($\sigma(q)\approx0.15$ throughout), because in this simple model they are limited by
+degeneracies and not by the amount of data.
+
+The problem has only one detector and therefore no sky localisation. The central pre-merger
+result of the paper, a sky position before the merger, is thus outside the scope of this
+experiment.
+
+\subsection{Flow, diffusion or flow matching?}
+\label{sec:exp-diff}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.95\textwidth]{diffusion_steps.pdf}
+  \caption{Flow-matching samples for the demonstration event at four stages of the ODE,
+  from Gaussian noise ($t=0$) to the posterior ($t=1$), in the plane of chirp mass and
+  mass ratio. The last panel is zoomed in.}
+  \label{fig:diff-steps}
+\end{figure}
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=0.52\textwidth]{compare.pdf}
+  \caption{Top: sample efficiency of the diffusion and flow-matching variants against the
+  normalizing flow on the same \CmpNpop{} events; points above the line are events on
+  which the variant beats the flow. Bottom: the distribution of the efficiency for
+  each estimator, with the median.}
+  \label{fig:diff}
+\end{figure}
+
+\begin{table}[tbp]
+  \centering
+  \small
+  \caption{Three density estimators with identical simulator, preprocessing, embedding
+  network and training budget (this work). The validation loss is evaluated on the same
+  1{,}000 simulations, with 64 ODE steps for the two ODE models; this set differs from the
+  one used during training, hence the slightly different value for the flow compared with
+  Section~\ref{sec:exp-train}. Efficiencies use 2{,}000
+  samples per event on \CmpNpop{} events and 20{,}000 samples on the demonstration event.
+  Times are for 10{,}000 samples on 4 CPU threads.}
+  \label{tab:compare}
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    & Normalizing flow & Diffusion (EDM) & Flow matching \\
+    \midrule
+    Validation $-\ln q$ (lower is better) & \CmpNllNsf & \CmpNllEdm & \CmpNllFm \\
+    Median efficiency, \CmpNpop{} events (\%) & \CmpEffNsf & \CmpEffEdm & \CmpEffFm \\
+    Efficiency, demonstration event (\%) & \CmpDemoEffNsf & \CmpDemoEffEdm & \CmpDemoEffFm \\
+    $\ln B$, demonstration event & \CmpLogZNsf & \CmpLogZEdm & \CmpLogZFm \\
+    P--P test, combined $p$-value & \CmpKsNsf & \CmpKsEdm & \CmpKsFm \\
+    Time to sample (s) & \CmpTsNsf & \CmpTsEdm & \CmpTsFm \\
+    Time to sample with densities (s) & \CmpTdNsf & \CmpTdEdm & \CmpTdFm \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:diff-steps} illustrates how the ODE moves an initial Gaussian cloud onto
+the curved posterior. Table~\ref{tab:compare} and Figure~\ref{fig:diff} give the
+comparison.
+
+All three estimators produce valid posteriors. After importance sampling they agree on
+the evidence of the demonstration event within the errors, and all pass the calibration
+test. In quality the three are close. The diffusion model matches the flow on the
+population (median efficiency \CmpEffEdm\% against \CmpEffNsf\%, and better than the flow
+on 30\% of the events), and flow matching is somewhat behind. On the demonstration event,
+with its two sharp inclination branches, the flow is clearly better (\CmpDemoEffNsf\%
+against \CmpDemoEffEdm\%).
+
+The decisive difference is cost. The flow returns samples and exact densities in one
+pass, 0.8\,s for 10{,}000 samples. The ODE models need 3\,s to sample and about 41\,s once
+the densities required for importance sampling are included, a factor of about 50. Their
+densities also depend on the number of ODE steps. For the diffusion model the validation
+loss changes from $-0.49$ with 32 steps to $-0.38$ with 64 steps, which shows that the
+32-step value is affected by discretisation error and should not be read as better than
+the flow.
+
+For this problem the normalizing flow is therefore the right choice, which agrees with
+the design of the paper, where importance sampling is central. Diffusion-type models
+become attractive in other regimes: for higher-dimensional parameter spaces, where
+autoregressive flows scale poorly, and when densities are not needed for every sample.
+
+%======================================================================
+\FloatBarrier
+\section{Summary}
+\label{sec:summary}
+
+DINGO-BNS makes real-time Bayesian inference for neutron-star mergers possible by
+combining simulation-based inference with physical knowledge of the signal. Heterodyning
+removes the known chirp, multibanding compresses what remains, prior conditioning turns
+one impossibly narrow problem into a family of easy ones, frequency masking lets a single
+network handle every pre-merger time, and importance sampling verifies and corrects the
+result against the true likelihood.
+
+This project rebuilt each of these steps on a problem small enough to train in about an
+hour on a CPU, and tested them:
+\begin{itemize}
+  \item Heterodyning and multibanding are essential and not merely convenient. Without
+        them the same network with the same budget learns almost nothing, and its sample
+        efficiency drops by a factor of one hundred.
+  \item NPE with importance sampling matches nested sampling on the posterior and on the
+        evidence, at a fraction of the computing time, and it is calibrated on a
+        population of \NPop{} simulated events.
+  \item A single network analyses signals that stop up to 20\,s before the merger, with
+        the same efficiency as for complete signals.
+  \item Diffusion and flow matching are workable replacements for the normalizing flow,
+        but they cost about 50 times more whenever densities are needed, so the flow
+        remains the best fit for an importance-sampling pipeline of this size.
+\end{itemize}
+
+The natural next steps would be to add a second and third detector so that the sky
+position can be inferred, to use a coloured PSD as an input to the network, and to scale
+up the network to see how far the sample efficiency can be raised. The code, the trained
+models and the data behind every figure and number in this report are provided with the
+project files.
+
+\printbibliography
+
+\end{document}

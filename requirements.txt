@@ -1,0 +1,8 @@
+# versions used for the shipped results (Python 3.13); newer versions should also work
+torch==2.15.0
+zuko==1.6.0
+numpy==2.5.3
+scipy==1.18.1
+matplotlib==3.11.2
+corner==2.3.0
+dynesty==3.2.0

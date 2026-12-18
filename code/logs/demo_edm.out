@@ -1,0 +1,4 @@
+/usr/local/lib/python3.13/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.
+  warnings.warn(
+edm 32 {'eff': 0.0029198994130106874, 'neff': 58.39798826021375, 'logZ': 561.8633291709372, 'dlogZ': 0.13066704843877558, 'p_cos_pos': 0.4891199588055643, 't_sample_logq_20k': 237.21797251701355}
+edm 64 {'eff': 0.003052195880788031, 'neff': 61.04391761576062, 'logZ': 561.9599809614311, 'dlogZ': 0.12779533824181222, 'p_cos_pos': 0.5075409696715951, 't_sample_logq_20k': 450.7614743709564}
